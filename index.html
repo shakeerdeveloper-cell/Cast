@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Web Cast (Low-Hardware Optimized)</title>
+    <!-- Lightweight HLS Player for low-spec TV browsers -->
+    <script src="https://cdn.jsdelivr.net/npm/hls.js@latest"></script>
+    
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body { background-color: #121212; color: #ffffff; font-family: sans-serif; display: flex; justify-content: center; align-items: center; height: 100vh; overflow: hidden; }
+        .hidden { display: none !important; }
+        
+        /* TV Interface Styling */
+        #tv-view { text-align: center; width: 100vw; height: 100vh; display: flex; flex-direction: column; justify-content: center; align-items: center; }
+        #pairing-code { font-size: 80px; font-weight: bold; letter-spacing: 5px; color: #00adb5; margin: 20px 0; }
+        #tv-video { width: 100vw; height: 100vh; background: black; }
+        #interaction-btn { padding: 15px 30px; font-size: 24px; background: #00adb5; color: white; border: none; border-radius: 5px; cursor: pointer; }
+
+        /* Mobile Interface Styling */
+        #mobile-view { width: 100%; max-width: 400px; padding: 20px; text-align: center; }
+        input, button { width: 100%; padding: 15px; margin: 10px 0; font-size: 16px; border-radius: 8px; border: none; }
+        input { background: #222831; color: white; border: 1px solid #393e46; }
+        button { background: #00adb5; color: white; font-weight: bold; cursor: pointer; }
+        button:active { background: #008087; }
+        .controls { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    </style>
+</head>
+<body>
+
+    <!-- ==================== TV RECEIVER VIEW ==================== -->
+    <div id="tv-view" class="hidden">
+        <div id="tv-setup">
+            <h1>Open this app on your phone and enter:</h1>
+            <div id="pairing-code">----</div>
+            <!-- Essential for bypass of browser autoplay restrictions -->
+            <button id="interaction-btn" onclick="activateTV()">Click to Ready TV</button>
+        </div>
+        <video id="tv-video" class="hidden" controls></video>
+    </div>
+
+    <!-- ==================== MOBILE SENDER VIEW ==================== -->
+    <div id="mobile-view" class="hidden">
+        <h2>Web Cast Remote</h2>
+        
+        <!-- Step 1: Pair with TV -->
+        <div id="mobile-pairing">
+            <input type="text" id="code-input" placeholder="Enter 4-Digit TV Code" maxlength="4" pattern="\d*">
+            <button onclick="connectToTV()">Connect to TV</button>
+        </div>
+
+        <!-- Step 2: Controls (Hidden until paired) -->
+        <div id="mobile-controls" class="hidden">
+            <p style="color: #00adb5; margin-bottom: 15px;">Connected to TV ✓</p>
+            <input type="text" id="video-url" placeholder="Paste HLS (.m3u8) Video URL here">
+            <button onclick="castVideo()" style="background: #28a745;">Cast Video to TV</button>
+            
+            <div class="controls">
+                <button onclick="sendControl('play')">Play</button>
+                <button onclick="sendControl('pause')">Pause</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ==================== CORE JAVASCRIPT LOGIC ==================== -->
+    <!-- Modular Firebase Scripts -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
+        import { getDatabase, ref, set, onValue, update } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-database.js";
+
+        // 1. YOUR FIREBASE CONFIGURATION
+        const firebaseConfig = {
+  apiKey: "AIzaSyDwlR9LmVyMrf8jNvBgZtI0s7_1dZRfwPs",
+  authDomain: "cast-164f7.firebaseapp.com",
+  databaseURL: "https://cast-164f7-default-rtdb.firebaseio.com",
+  projectId: "cast-164f7",
+  storageBucket: "cast-164f7.firebasestorage.app",
+  messagingSenderId: "622815952700",
+  appId: "1:622815952700:web:4ba9cc66c7a3325a7d2839"
+};
+
+        // Initialize Firebase
+        const app = initializeApp(firebaseConfig);
+        const db = getDatabase(app);
+
+        // Global variables
+        let currentRoom = null;
+        const isMobile = /Mobi|Android|iPhone/i.test(navigator.userAgent);
+        
+        // DOM Elements
+        const tvView = document.getElementById('tv-view');
+        const mobileView = document.getElementById('mobile-view');
+        const videoElement = document.getElementById('tv-video');
+
+        // 2. DEVICE DETECTION DETECTION
+        if (isMobile) {
+            mobileView.classList.remove('hidden');
+        } else {
+            tvView.classList.remove('hidden');
+            setupTVRoom();
+        }
+
+        // ==================== TV LOGIC ====================
+        function setupTVRoom() {
+            // Generate simple 4-digit numeric code
+            currentRoom = Math.floor(1000 + Math.random() * 9000).toString();
+            document.getElementById('pairing-code').innerText = currentRoom;
+
+            const roomRef = ref(db, 'rooms/' + currentRoom);
+            // Initialize empty room state
+            set(roomRef, { command: '', url: '', timestamp: Date.now() });
+
+            // Listen for changes sent from mobile
+            onValue(roomRef, (snapshot) => {
+                const data = snapshot.val();
+                if (!data) return;
+
+                // Handle incoming Video URL
+                if (data.url && data.url !== videoElement.dataset.currentUrl) {
+                    videoElement.dataset.currentUrl = data.url;
+                    startHlsVideo(data.url);
+                }
+
+                // Handle basic play/pause actions
+                if (data.command === 'play') videoElement.play();
+                if (data.command === 'pause') videoElement.pause();
+            });
+        }
+
+        // Fixes TV Autoplay blocking rules
+        window.activateTV = function() {
+            videoElement.play().then(() => videoElement.pause()).catch(() => {});
+            document.getElementById('interaction-btn').innerText = "TV Ready & Waiting";
+            document.getElementById('interaction-btn').style.background = "#28a745";
+        }
+
+        function startHlsVideo(url) {
+            document.getElementById('tv-setup').classList.add('hidden');
+            videoElement.classList.remove('hidden');
+
+            if (Hls.isSupported()) {
+                const hls = new Hls({
+                    maxBufferSize: 10 * 1024 * 1024, // Strict 10MB limit to save low-end TV RAM
+                    maxBufferLength: 10
+                });
+                hls.loadSource(url);
+                hls.attachMedia(videoElement);
+                hls.on(Hls.Events.MANIFEST_PARSED, () => videoElement.play());
+            } else if (videoElement.canPlayType('application/vnd.apple.mpegurl')) {
+                // Native fallback for Safari / Linux TV architectures
+                videoElement.src = url;
+                videoElement.addEventListener('loadedmetadata', () => videoElement.play());
+            }
+        }
+
+        // ==================== MOBILE LOGIC ====================
+        window.connectToTV = function() {
+            const code = document.getElementById('code-input').value.trim();
+            if (code.length !== 4) return alert("Enter a valid 4 digit code");
+
+            const roomRef = ref(db, 'rooms/' + code);
+            onValue(roomRef, (snapshot) => {
+                if (snapshot.exists()) {
+                    currentRoom = code;
+                    document.getElementById('mobile-pairing').classList.add('hidden');
+                    document.getElementById('mobile-controls').classList.remove('hidden');
+                } else {
+                    alert("TV Room Code not found. Is your TV open?");
+                }
+            }, { onlyOnce: true });
+        }
+
+        window.castVideo = function() {
+            const url = document.getElementById('video-url').value.trim();
+            if (!url) return alert("Please enter an HLS stream URL");
+            
+            update(ref(db, 'rooms/' + currentRoom), { 
+                url: url,
+                command: 'play',
+                timestamp: Date.now()
+            });
+        }
+
+        window.sendControl = function(action) {
+            if (!currentRoom) return;
+            update(ref(db, 'rooms/' + currentRoom), { command: action });
+        }
+    </script>
+</body>
+  </html>
+  
